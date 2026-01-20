@@ -49,7 +49,6 @@ If your wiring differs, define these macros (or adjust `include/display.h`).
 - `lib/` — vendored libraries (LVGL, TFT_eSPI, ArduinoJson, Sensirion SHT4x, FT6336U, …)
 - `tools/` — build helpers
   - `tools/gen_secrets.py` — generates `include/secrets.h` at build time
-- `UI/` — a separate CMake-oriented UI library copy (ignored by git in this repo)
 
 ## Getting started (PlatformIO)
 
@@ -103,7 +102,3 @@ Serial monitor speed is `115200`.
 - Spotify is toggled in `src/main.cpp` via `#define ENABLE_SPOTIFY 1`.
 - Night-mode window is currently hard-coded in `src/main.cpp` as 23:00–08:00.
 - Time zone is configured in `src/main.cpp` (`TZ_INFO`).
-
-## Recent history (from git)
-
-- `6ce5f02`: working features: temperature, humidity, time, spotify playback, darkmode and low brightness between 23:00–08:00; currently does not support touch
