@@ -1,0 +1,8 @@
+.DS_Store
+lib/
+.pio/
+UI/
+
+# Local secrets (do not commit)
+secrets.env
+include/secrets.h
