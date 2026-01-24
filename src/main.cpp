@@ -1,6 +1,6 @@
+#include "clock.h"
 #include "display.h"
 #include "ui.h"
-#include "clock.h"
 #include "wifi_helper.h"
 #include <Arduino.h>
 #include <SensirionI2cSht4x.h>
@@ -34,6 +34,7 @@ const unsigned long sleepTimeout = 1000 * 60 * 3; // 3 min
 const unsigned long displayTimeout = 1000 * 30;   // 30 sec
 
 unsigned long startTime = 0;
+unsigned long lastMediaUpdateMillis = 0;
 bool disableDisplay = false;
 bool isConnected = false;
 unsigned long initialFreeHeap = 0;
@@ -64,14 +65,40 @@ void handleSleep(void *parameter) {
   }
 }
 
-static void formatMsToMinSec(long totalSeconds, char* out, size_t outSize) {
-    if (!out || outSize == 0) return;
-    if (totalSeconds < 0) totalSeconds = 0;
+static void formatMsToMinSec(long totalSeconds, char *out, size_t outSize) {
+  if (!out || outSize == 0)
+    return;
+  if (totalSeconds < 0)
+    totalSeconds = 0;
 
-    long minutes = totalSeconds / 60L;
-    long seconds = totalSeconds % 60L;
-    esp_rom_printf("Formatting ms: %ld to %02ld:%02ld \n", totalSeconds, minutes, seconds);
-    snprintf(out, outSize, "%02ld:%02ld", minutes, seconds);
+  long minutes = totalSeconds / 60L;
+  long seconds = totalSeconds % 60L;
+  esp_rom_printf("Formatting ms: %ld to %02ld:%02ld \n", totalSeconds, minutes,
+                 seconds);
+  snprintf(out, outSize, "%02ld:%02ld", minutes, seconds);
+}
+
+void updateProgressDisplay() {
+  if (media_info.mDuration > 0) {
+    float currentElapsed = media_info.mElapsedTime;
+    if (media_info.mPlaybackState ==
+        AppleMediaService::MediaInformation::PlaybackState::Playing) {
+      currentElapsed += (millis() - lastMediaUpdateMillis) / 1000.0f *
+                        media_info.mPlaybackRate;
+    }
+
+    // Clamp to duration
+    if (currentElapsed > media_info.mDuration)
+      currentElapsed = media_info.mDuration;
+
+    char progressBuf[8];
+    formatMsToMinSec((long)currentElapsed, progressBuf, sizeof(progressBuf));
+    lv_label_set_text(ui_progress, progressBuf);
+
+    float tracker = currentElapsed / media_info.mDuration;
+    lv_bar_set_value(ui_SpotifyProgess, static_cast<int>(tracker * 100),
+                     LV_ANIM_ON);
+  }
 }
 
 void onDataUpdateCallback() {
@@ -81,91 +108,97 @@ void onDataUpdateCallback() {
                  static_cast<int>(media_info.mPlaybackState));
   lv_label_set_text(ui_NowPlayingTrack, media_info.mTitle.c_str());
   lv_label_set_text(ui_NowPlayingArtist, media_info.mArtist.c_str());
-  float tracker = (media_info.mDuration > 0) ? (float(media_info.mElapsedTime) / float(media_info.mDuration)) : 0.0f;
-  char progressBuf[8];
+
+  // Update timestamp for interpolation
+  lastMediaUpdateMillis = millis();
+
   char durationBuf[8];
-  esp_rom_printf("Elapsed: %.2f, Duration: %.2f, Tracker: %.2f",
-                 media_info.mElapsedTime, media_info.mDuration, tracker);
-  esp_rom_printf("progressBuf: %s, durationBuf: %s", progressBuf, durationBuf);
-  formatMsToMinSec(media_info.mElapsedTime, progressBuf, sizeof(progressBuf));
   formatMsToMinSec(media_info.mDuration, durationBuf, sizeof(durationBuf));
-  lv_label_set_text(ui_progress, progressBuf);
   lv_label_set_text(ui_duration, durationBuf);
-  lv_bar_set_value(ui_SpotifyProgess, static_cast<int>(tracker * 100), LV_ANIM_ON);
+
+  // Update progress immediately
+  updateProgressDisplay();
   // Reset sleep timer
   startTime = millis();
   isConnected = true;
 }
 
-void setup()
-{
-    /* prepare for possible serial debug */
-    Serial.begin( 115200 );
-    initialFreeHeap = esp_get_free_heap_size() / 1024.0;
-    esp_rom_printf("Initial free heap: %d KB", initialFreeHeap);
-    Bluetooth::Begin("CTRL 01");
-    Bluetooth::Service();
-    AppleMediaService::RegisterForNotifications(
-        onDataUpdateCallback, AppleMediaService::NotificationLevel::All);
-    xTaskCreatePinnedToCore(handleSleep, "handleSleep", 8192, NULL, 1,
-                          &handleSleepTask, 1);
-    Wire.begin(16, 15);
-    sensor.begin(Wire, SHT40_I2C_ADDR_44);
+void setup() {
+  /* prepare for possible serial debug */
+  Serial.begin(115200);
+  initialFreeHeap = esp_get_free_heap_size() / 1024.0;
+  esp_rom_printf("Initial free heap: %d KB", initialFreeHeap);
+  Bluetooth::Begin("DeskBuddy");
+  Bluetooth::Service();
+  AppleMediaService::RegisterForNotifications(
+      onDataUpdateCallback, AppleMediaService::NotificationLevel::All);
+  // xTaskCreatePinnedToCore(handleSleep, "handleSleep", 8192, NULL, 1,
+  //                       &handleSleepTask, 1);
+  Wire.begin(16, 15);
+  sensor.begin(Wire, SHT40_I2C_ADDR_44);
 
-    sensor.softReset();
-    delay(10);
-    uint32_t serialNumber = 0;
-    error = sensor.serialNumber(serialNumber);
-    if (error != NO_ERROR) {
-        return;
-    }
-    /*** Init screen ***/
-    screen.init();
-    ui_init();
-    connectWiFi();
-    initClock(screen);
+  sensor.softReset();
+  delay(10);
+  uint32_t serialNumber = 0;
+  error = sensor.serialNumber(serialNumber);
+  if (error != NO_ERROR) {
+    return;
+  }
+  /*** Init screen ***/
+  screen.init();
+  ui_init();
+  connectWiFi();
+  initClock(screen);
 }
 
-void loop()
-{   
-    float aTemperature = 0.0;
-    float aHumidity = 0.0;
-    error = sensor.measureLowestPrecision(aTemperature, aHumidity);
-    if (error != NO_ERROR) {
-        return;
-    }
-    screen.routine(); /* let the GUI do its work */
-    delay( 25 );
+void loop() {
+  float aTemperature = 0.0;
+  float aHumidity = 0.0;
+  error = sensor.measureLowestPrecision(aTemperature, aHumidity);
+  if (error != NO_ERROR) {
+    return;
+  }
+  screen.routine(); /* let the GUI do its work */
+  delay(25);
 
-    updateTimeOfDay(screen);
+  updateTimeOfDay(screen);
 
-    if (!envSmoothInit) {
-        tempSmooth = aTemperature;
-        humSmooth = aHumidity;
-        envSmoothInit = true;
-    } else {
-        tempSmooth = (ENV_SMOOTH_ALPHA * aTemperature) + ((1.0f - ENV_SMOOTH_ALPHA) * tempSmooth);
-        humSmooth = (ENV_SMOOTH_ALPHA * aHumidity) + ((1.0f - ENV_SMOOTH_ALPHA) * humSmooth);
-    }
+  if (!envSmoothInit) {
+    tempSmooth = aTemperature;
+    humSmooth = aHumidity;
+    envSmoothInit = true;
+  } else {
+    tempSmooth = (ENV_SMOOTH_ALPHA * aTemperature) +
+                 ((1.0f - ENV_SMOOTH_ALPHA) * tempSmooth);
+    humSmooth = (ENV_SMOOTH_ALPHA * aHumidity) +
+                ((1.0f - ENV_SMOOTH_ALPHA) * humSmooth);
+  }
 
-    float tempRounded = roundf(tempSmooth * 10.0f) / 10.0f;
-    float humRounded = roundf(humSmooth * 10.0f) / 10.0f;
+  float tempRounded = roundf(tempSmooth * 10.0f) / 10.0f;
+  float humRounded = roundf(humSmooth * 10.0f) / 10.0f;
 
-    if (tempRounded != lastTempDisplayed) {
-        char tempBuf[8];
-        dtostrf(tempRounded, 0, 1, tempBuf);
-        lv_label_set_text(ui_Label1, tempBuf);
-        lv_arc_set_value(ui_Arc1, (int)roundf(tempSmooth));
-        lastTempDisplayed = tempRounded;
-    }
+  if (tempRounded != lastTempDisplayed) {
+    char tempBuf[8];
+    dtostrf(tempRounded, 0, 1, tempBuf);
+    lv_label_set_text(ui_Label1, tempBuf);
+    lv_arc_set_value(ui_Arc1, (int)roundf(tempSmooth));
+    lastTempDisplayed = tempRounded;
+  }
 
-    if (humRounded != lastHumDisplayed) {
-        char humBuf[8];
-        dtostrf(humRounded, 0, 1, humBuf);
-        lv_label_set_text(ui_textHumidity, humBuf);
-        lv_arc_set_value(ui_ArcHumidity, (int)roundf(humSmooth));
-        lastHumDisplayed = humRounded;
-    }
-    Bluetooth::Service();
-    delay(500);
+  if (humRounded != lastHumDisplayed) {
+    char humBuf[8];
+    dtostrf(humRounded, 0, 1, humBuf);
+    lv_label_set_text(ui_textHumidity, humBuf);
+    lv_arc_set_value(ui_ArcHumidity, (int)roundf(humSmooth));
+    lastHumDisplayed = humRounded;
+  }
+
+  // Periodically update media progress if playing
+  if (isConnected &&
+      media_info.mPlaybackState ==
+          AppleMediaService::MediaInformation::PlaybackState::Playing) {
+    updateProgressDisplay();
+  }
+  Bluetooth::Service();
+  delay(500);
 }
