@@ -1,12 +1,18 @@
 #include "display.h"
 #include "ui.h"
 #include "clock.h"
-#include "spotify.h"
 #include "wifi_helper.h"
 #include <Arduino.h>
 #include <SensirionI2cSht4x.h>
 #include <Wire.h>
 #include <math.h>
+
+#include "apple_media_service.h"
+#include "bluetooth.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
+#include "logger.h"
+#include <esp_sleep.h>
 
 #ifdef NO_ERROR
 #undef NO_ERROR
@@ -24,10 +30,85 @@ static float lastTempDisplayed = 10000.0f;
 static float lastHumDisplayed = 10000.0f;
 static const float ENV_SMOOTH_ALPHA = 0.2f; // lower = smoother
 
+const unsigned long sleepTimeout = 1000 * 60 * 3; // 3 min
+const unsigned long displayTimeout = 1000 * 30;   // 30 sec
+
+unsigned long startTime = 0;
+bool disableDisplay = false;
+bool isConnected = false;
+unsigned long initialFreeHeap = 0;
+AppleMediaService::MediaInformation media_info;
+
+TaskHandle_t handleSleepTask = NULL;
+
+void handleSleep(void *parameter) {
+  // current
+  // leds + display on 150mA
+  // leds + display off 80mA
+  // deep sleep 1mA
+  for (;;) {
+    if (millis() - startTime >= sleepTimeout &&
+        (media_info.mPlaybackState !=
+             AppleMediaService::MediaInformation::PlaybackState::Playing ||
+         !isConnected)) {
+      esp_rom_printf("Going to deep sleep");
+      delay(500);
+      // Bluetooth::End();
+      Serial.flush();
+      btStop();
+      esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, LOW);
+      esp_sleep_enable_ext1_wakeup(GPIO_SEL_35, ESP_EXT1_WAKEUP_ANY_LOW);
+      esp_deep_sleep_start();
+    }
+    vTaskDelay(1000);
+  }
+}
+
+static void formatMsToMinSec(long totalSeconds, char* out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    if (totalSeconds < 0) totalSeconds = 0;
+
+    long minutes = totalSeconds / 60L;
+    long seconds = totalSeconds % 60L;
+    esp_rom_printf("Formatting ms: %ld to %02ld:%02ld \n", totalSeconds, minutes, seconds);
+    snprintf(out, outSize, "%02ld:%02ld", minutes, seconds);
+}
+
+void onDataUpdateCallback() {
+  media_info = AppleMediaService::GetMediaInformation();
+  esp_rom_printf("Media info updated. Artist: %s, Title: %s, State: %d",
+                 media_info.mArtist.c_str(), media_info.mTitle.c_str(),
+                 static_cast<int>(media_info.mPlaybackState));
+  lv_label_set_text(ui_NowPlayingTrack, media_info.mTitle.c_str());
+  lv_label_set_text(ui_NowPlayingArtist, media_info.mArtist.c_str());
+  float tracker = (media_info.mDuration > 0) ? (float(media_info.mElapsedTime) / float(media_info.mDuration)) : 0.0f;
+  char progressBuf[8];
+  char durationBuf[8];
+  esp_rom_printf("Elapsed: %.2f, Duration: %.2f, Tracker: %.2f",
+                 media_info.mElapsedTime, media_info.mDuration, tracker);
+  esp_rom_printf("progressBuf: %s, durationBuf: %s", progressBuf, durationBuf);
+  formatMsToMinSec(media_info.mElapsedTime, progressBuf, sizeof(progressBuf));
+  formatMsToMinSec(media_info.mDuration, durationBuf, sizeof(durationBuf));
+  lv_label_set_text(ui_progress, progressBuf);
+  lv_label_set_text(ui_duration, durationBuf);
+  lv_bar_set_value(ui_SpotifyProgess, static_cast<int>(tracker * 100), LV_ANIM_ON);
+  // Reset sleep timer
+  startTime = millis();
+  isConnected = true;
+}
+
 void setup()
 {
     /* prepare for possible serial debug */
     Serial.begin( 115200 );
+    initialFreeHeap = esp_get_free_heap_size() / 1024.0;
+    esp_rom_printf("Initial free heap: %d KB", initialFreeHeap);
+    Bluetooth::Begin("CTRL 01");
+    Bluetooth::Service();
+    AppleMediaService::RegisterForNotifications(
+        onDataUpdateCallback, AppleMediaService::NotificationLevel::All);
+    xTaskCreatePinnedToCore(handleSleep, "handleSleep", 8192, NULL, 1,
+                          &handleSleepTask, 1);
     Wire.begin(16, 15);
     sensor.begin(Wire, SHT40_I2C_ADDR_44);
 
@@ -43,7 +124,6 @@ void setup()
     ui_init();
     connectWiFi();
     initClock(screen);
-    spotifySetup();
 }
 
 void loop()
@@ -86,7 +166,6 @@ void loop()
         lv_arc_set_value(ui_ArcHumidity, (int)roundf(humSmooth));
         lastHumDisplayed = humRounded;
     }
-
-    spotifyLoop();
+    Bluetooth::Service();
     delay(500);
 }
