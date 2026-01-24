@@ -96,15 +96,6 @@ lv_obj_set_align( ui_NowPlayingArtist, LV_ALIGN_LEFT_MID );
 lv_label_set_text(ui_NowPlayingArtist,"No Artist");
 lv_obj_set_style_text_align(ui_NowPlayingArtist, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN| LV_STATE_DEFAULT);
 
-ui_Container1 = lv_obj_create(ui_Screen1);
-lv_obj_remove_style_all(ui_Container1);
-lv_obj_set_width( ui_Container1, 74);
-lv_obj_set_height( ui_Container1, 96);
-lv_obj_set_x( ui_Container1, 106 );
-lv_obj_set_y( ui_Container1, -39 );
-lv_obj_set_align( ui_Container1, LV_ALIGN_CENTER );
-lv_obj_clear_flag( ui_Container1, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE );    /// Flags
-
 ui_timeHour = lv_label_create(ui_Screen1);
 lv_obj_set_width( ui_timeHour, LV_SIZE_CONTENT);  /// 1
 lv_obj_set_height( ui_timeHour, LV_SIZE_CONTENT);   /// 1
